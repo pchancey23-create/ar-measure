@@ -92,4 +92,15 @@
     <div id="history-panel">
       <div class="hist-header">
         <span>Saved Measurements</span>
-        <button id="clear-hist-btn">Clear All
+                <button id="clear-hist-btn">Clear All</button>
+      </div>
+      <div id="history-list"></div>
+    </div>
+  </div>
+  <script type="module">
+    import('./app.js?v=7').catch((err) => {
+      document.getElementById('readout').textContent = 'Load error: ' + err.message;
+    });
+  </script>
+</body>
+</html>
