@@ -5,13 +5,90 @@ const readout = document.getElementById('readout');
 const modeLineBtn = document.getElementById('mode-line');
 const modePolyBtn = document.getElementById('mode-poly');
 const modeBoxBtn = document.getElementById('mode-box');
+const modeHistBtn = document.getElementById('mode-history');
 const closeBtn = document.getElementById('close-btn');
 const clearBtn = document.getElementById('clear-btn');
+const historyPanel = document.getElementById('history-panel');
+const historyList = document.getElementById('history-list');
+const clearHistBtn = document.getElementById('clear-hist-btn');
 
-[modeLineBtn, modePolyBtn, modeBoxBtn, closeBtn, clearBtn].forEach((btn) => {
-  btn.addEventListener('beforexrselect', (e) => e.preventDefault());
+[modeLineBtn, modePolyBtn, modeBoxBtn, modeHistBtn, closeBtn, clearBtn, historyPanel].forEach((el) => {
+  el.addEventListener('beforexrselect', (e) => e.preventDefault());
 });
 
+// Persistent History (localStorage)
+const STORAGE_KEY = 'ar_measure_history';
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || []; }
+  catch { return []; }
+}
+
+function saveMeasurement(type, summary) {
+  const list = loadHistory();
+  const when = new Date().toLocaleString([], {
+    month: 'short', day: 'numeric', year: 'numeric',
+    hour: 'numeric', minute: '2-digit'
+  });
+  list.unshift({ id: Date.now(), type, summary, when });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+  renderHistory();
+}
+
+function deleteHistoryItem(id) {
+  const updated = loadHistory().filter((item) => item.id !== id);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  renderHistory();
+}
+
+function renderHistory() {
+  const list = loadHistory();
+  historyList.innerHTML = '';
+  if (list.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'hist-empty';
+    empty.textContent = 'No measurements saved yet.';
+    historyList.appendChild(empty);
+    clearHistBtn.style.display = 'none';
+    return;
+  }
+  clearHistBtn.style.display = 'inline-block';
+  list.forEach((item) => {
+    const card = document.createElement('div');
+    card.className = 'hist-card';
+
+    const top = document.createElement('div');
+    top.className = 'hist-top';
+
+    const left = document.createElement('span');
+    const badge = document.createElement('span');
+    badge.className = 'hist-badge';
+    badge.textContent = item.type;
+    left.append(badge, document.createTextNode(` · ${item.when}`));
+
+    const del = document.createElement('button');
+    del.className = 'hist-del';
+    del.textContent = '×';
+    del.addEventListener('click', () => deleteHistoryItem(item.id));
+
+    top.append(left, del);
+
+    const val = document.createElement('div');
+    val.className = 'hist-val';
+    val.textContent = item.summary;
+
+    card.append(top, val);
+    historyList.appendChild(card);
+  });
+}
+
+clearHistBtn.addEventListener('click', () => {
+  localStorage.removeItem(STORAGE_KEY);
+  renderHistory();
+});
+renderHistory();
+
+// Scene, camera, renderer
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
 
@@ -39,7 +116,7 @@ reticle.visible = false;
 scene.add(reticle);
 
 // App state
-let mode = 'line'; // 'line' | 'poly' | 'box'
+let mode = 'line'; // 'line' | 'poly' | 'box' | 'history'
 const placedObjects = [];
 let startPoint = null;
 let polyPoints = [];
@@ -192,26 +269,41 @@ function setMode(newMode) {
   modeLineBtn.classList.toggle('active', mode === 'line');
   modePolyBtn.classList.toggle('active', mode === 'poly');
   modeBoxBtn.classList.toggle('active', mode === 'box');
+  modeHistBtn.classList.toggle('active', mode === 'history');
   clearPreviews();
   startPoint = null;
   polyPoints = [];
   boxPoints = [];
   boxBase = null;
   closeBtn.style.display = 'none';
-  readout.textContent = modeHint();
+
+  if (mode === 'history') {
+    historyPanel.style.display = 'flex';
+    readout.style.display = 'none';
+    clearBtn.style.display = 'none';
+    renderHistory();
+  } else {
+    historyPanel.style.display = 'none';
+    readout.style.display = 'block';
+    clearBtn.style.display = placedObjects.length > 0 ? 'block' : 'none';
+    readout.textContent = renderer.xr.isPresenting ? modeHint() : 'Tap START AR below';
+  }
 }
 
 modeLineBtn.addEventListener('click', () => setMode('line'));
 modePolyBtn.addEventListener('click', () => setMode('poly'));
 modeBoxBtn.addEventListener('click', () => setMode('box'));
+modeHistBtn.addEventListener('click', () => setMode('history'));
 
 closeBtn.addEventListener('click', () => {
   if (polyPoints.length < 3) return;
   placedObjects.push(createLine(polyPoints[polyPoints.length - 1], polyPoints[0], 0xffffff));
   createPolygonFill(polyPoints);
-  readout.textContent =
+  const summary =
     `Area: ${formatArea(calcPolygonArea(polyPoints))}\n` +
     `Perim: ${formatDistance(calcPolygonPerimeter(polyPoints))}`;
+  readout.textContent = summary;
+  saveMeasurement('Polygon', summary);
   clearPreviews();
   polyPoints = [];
   closeBtn.style.display = 'none';
@@ -232,7 +324,7 @@ clearBtn.addEventListener('click', () => {
 
 const controller = renderer.xr.getController(0);
 controller.addEventListener('select', () => {
-  if (!reticle.visible) return;
+  if (!reticle.visible || mode === 'history') return;
   const tapPos = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
   clearBtn.style.display = 'block';
 
@@ -245,7 +337,9 @@ controller.addEventListener('select', () => {
     } else {
       createDot(tapPos);
       placedObjects.push(createLine(startPoint, tapPos, 0xffffff));
-      readout.textContent = formatDistance(startPoint.distanceTo(tapPos));
+      const summary = formatDistance(startPoint.distanceTo(tapPos));
+      readout.textContent = summary;
+      saveMeasurement('Line', summary);
       clearPreviews();
       startPoint = null;
     }
@@ -264,8 +358,7 @@ controller.addEventListener('select', () => {
     } else {
       readout.textContent = `Corner ${polyPoints.length} set — tap next corner`;
     }
-  } else {
-    // 3D Box mode (4 taps: L, W, then H on top surface)
+  } else if (mode === 'box') {
     if (boxPoints.length < 3) {
       createDot(tapPos);
       if (boxPoints.length > 0) {
@@ -300,10 +393,12 @@ controller.addEventListener('select', () => {
       const vol = L * W * H;
       const sa = 2 * (L * W + L * H + W * H);
       const dimsIn = `${(L * 39.3701).toFixed(1)} × ${(W * 39.3701).toFixed(1)} × ${(H * 39.3701).toFixed(1)} in`;
-      readout.textContent =
+      const summary =
         `Vol: ${formatVolume(vol)}\n` +
         `Surf Area: ${formatArea(sa)}\n` +
         `${dimsIn}`;
+      readout.textContent = summary;
+      saveMeasurement('3D Box', summary);
 
       clearPreviews();
       boxPoints = [];
@@ -322,7 +417,7 @@ renderer.setAnimationLoop((timestamp, frame) => {
     const session = renderer.xr.getSession();
 
     if (!hitTestSourceRequested) {
-      readout.textContent = 'Move phone to scan surface';
+      if (mode !== 'history') readout.textContent = 'Move phone to scan surface';
       session.requestReferenceSpace('viewer').then((viewerSpace) => {
         session.requestHitTestSource({ space: viewerSpace }).then((source) => {
           hitTestSource = source;
@@ -331,14 +426,14 @@ renderer.setAnimationLoop((timestamp, frame) => {
       session.addEventListener('end', () => {
         hitTestSourceRequested = false;
         hitTestSource = null;
-        readout.textContent = 'Tap START AR below';
+        if (mode !== 'history') readout.textContent = 'Tap START AR below';
       });
       hitTestSourceRequested = true;
     }
 
     if (hitTestSource) {
       const hits = frame.getHitTestResults(hitTestSource);
-      if (hits.length > 0) {
+      if (hits.length > 0 && mode !== 'history') {
         reticle.visible = true;
         reticle.matrix.fromArray(hits[0].getPose(referenceSpace).transform.matrix);
         tempVec.setFromMatrixPosition(reticle.matrix);
