@@ -44,7 +44,10 @@
   <div id="overlay">
     <div class="row">
       <button id="mode-line" class="pill-btn active">Line</button>
+      <button id="mode-poly" class="pill-btn">Polygon      <button id="mode-line" class="pill-btn active">Line</button>
       <button id="mode-poly" class="pill-btn">Polygon</button>
+      <button id="mode-box" class="pill-btn">3D Box</button>
+      </button>
     </div>
     <div id="readout">Loading app...</div>
     <div class="row">
@@ -57,6 +60,6 @@
     window.addEventListener('error', (e) => showErr(e.message));
     window.addEventListener('unhandledrejection', (e) => showErr(e.reason));
   </script>
-  <script type="module" src="./app.js?v=5"></script>
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
