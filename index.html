@@ -7,18 +7,18 @@
   <link rel="manifest" href="manifest.json" />
   <meta name="theme-color" content="#111111" />
   <style>
-    body { margin: 0; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+    body { margin: 0; overflow: hidden; background: #111; font-family: system-ui, sans-serif; color: #fff; }
     #overlay {
       position: fixed; inset: 0; pointer-events: none;
       display: flex; flex-direction: column; align-items: center;
-      padding-top: 18px; gap: 10px;
+      padding-top: 16px; gap: 10px;
     }
-    .row { display: flex; gap: 8px; pointer-events: auto; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; pointer-events: auto; }
     .pill-btn {
-      background: rgba(0, 0, 0, 0.65); color: #ddd;
+      background: rgba(0, 0, 0, 0.68); color: #ddd;
       border: 1px solid rgba(255, 255, 255, 0.35);
-      padding: 8px 16px; border-radius: 999px;
-      font-size: 14px; font-weight: 600; backdrop-filter: blur(6px);
+      padding: 7px 13px; border-radius: 999px;
+      font-size: 13px; font-weight: 600; backdrop-filter: blur(6px);
     }
     .pill-btn.active, #close-btn {
       background: #00ff88; color: #111; border-color: #00ff88;
@@ -30,6 +30,42 @@
       font-size: 16px; font-weight: 600; text-align: center;
       white-space: pre-line; max-width: 88vw;
     }
+    #history-panel {
+      display: none; flex-direction: column; pointer-events: auto;
+      width: 90vw; max-width: 420px; max-height: 62vh;
+      background: rgba(18, 18, 18, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 16px; padding: 14px; box-sizing: border-box;
+      backdrop-filter: blur(10px);
+    }
+    .hist-header {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 10px; font-weight: 700; font-size: 15px;
+    }
+    #clear-hist-btn {
+      background: transparent; color: #ff6b6b;
+      border: 1px solid rgba(255, 107, 107, 0.45);
+      border-radius: 999px; padding: 4px 10px; font-size: 12px; font-weight: 600;
+    }
+    #history-list {
+      overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+    }
+    .hist-card {
+      background: rgba(255, 255, 255, 0.07);
+      border-radius: 12px; padding: 10px 12px;
+    }
+    .hist-top {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 4px; font-size: 12px; color: #aaa;
+    }
+    .hist-badge {
+      color: #00ff88; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+    }
+    .hist-del {
+      background: none; border: none; color: #888; font-size: 16px; padding: 0 4px;
+    }
+    .hist-val { font-size: 14px; font-weight: 600; white-space: pre-line; line-height: 1.35; }
+    .hist-empty { color: #888; text-align: center; padding: 24px 8px; font-size: 14px; }
   </style>
   <script type="importmap">
     {
@@ -46,19 +82,14 @@
       <button id="mode-line" class="pill-btn active">Line</button>
       <button id="mode-poly" class="pill-btn">Polygon</button>
       <button id="mode-box" class="pill-btn">3D Box</button>
+      <button id="mode-history" class="pill-btn">History</button>
     </div>
-
     <div id="readout">Loading app...</div>
     <div class="row">
       <button id="close-btn" class="pill-btn">Close Shape</button>
       <button id="clear-btn" class="pill-btn">Clear</button>
     </div>
-  </div>
-  <script>
-    const showErr = (m) => { document.getElementById('readout').textContent = 'Error: ' + m; };
-    window.addEventListener('error', (e) => showErr(e.message));
-    window.addEventListener('unhandledrejection', (e) => showErr(e.reason));
-  </script>
-  <script type="module" src="./app.js?v=6"></script>
-</body>
-</html>
+    <div id="history-panel">
+      <div class="hist-header">
+        <span>Saved Measurements</span>
+        <button id="clear-hist-btn">Clear All
