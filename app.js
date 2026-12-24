@@ -4,10 +4,11 @@ import { ARButton } from 'three/addons/webxr/ARButton.js';
 const readout = document.getElementById('readout');
 const modeLineBtn = document.getElementById('mode-line');
 const modePolyBtn = document.getElementById('mode-poly');
+const modeBoxBtn = document.getElementById('mode-box');
 const closeBtn = document.getElementById('close-btn');
 const clearBtn = document.getElementById('clear-btn');
 
-[modeLineBtn, modePolyBtn, closeBtn, clearBtn].forEach((btn) => {
+[modeLineBtn, modePolyBtn, modeBoxBtn, closeBtn, clearBtn].forEach((btn) => {
   btn.addEventListener('beforexrselect', (e) => e.preventDefault());
 });
 
@@ -37,13 +38,18 @@ reticle.matrixAutoUpdate = false;
 reticle.visible = false;
 scene.add(reticle);
 
-let mode = 'line';
+// App state
+let mode = 'line'; // 'line' | 'poly' | 'box'
 const placedObjects = [];
 let startPoint = null;
 let polyPoints = [];
+let boxPoints = [];
+let boxBase = null;
 let previewLine = null;
+let previewBox = null;
 const tempVec = new THREE.Vector3();
 
+// Formatting & math helpers
 function formatDistance(m) {
   return `${(m * 39.3701).toFixed(1)} in (${(m * 100).toFixed(1)} cm)`;
 }
@@ -53,6 +59,14 @@ function formatArea(sqM) {
   return sqFt >= 1
     ? `${sqFt.toFixed(2)} sq ft (${sqM.toFixed(2)} m²)`
     : `${(sqM * 1550.0031).toFixed(1)} sq in (${(sqM * 10000).toFixed(0)} cm²)`;
+}
+
+function formatVolume(cuM) {
+  const cuFt = cuM * 35.3147;
+  const liters = cuM * 1000;
+  return cuFt >= 1
+    ? `${cuFt.toFixed(2)} cu ft (${liters.toFixed(1)} L)`
+    : `${(cuM * 61023.744).toFixed(1)} cu in (${liters.toFixed(2)} L)`;
 }
 
 function calcPolygonPerimeter(pts) {
@@ -75,6 +89,33 @@ function calcPolygonArea(pts) {
     sum.add(cross);
   }
   return 0.5 * sum.length();
+}
+
+function computeBoxBase(p1, p2, p3) {
+  const baseY = (p1.y + p2.y + p3.y) / 3;
+  const u = new THREE.Vector3(p2.x - p1.x, 0, p2.z - p1.z);
+  const L = Math.max(0.005, u.length());
+  const uDir = u.clone().normalize();
+  const vDir = new THREE.Vector3(-uDir.z, 0, uDir.x);
+  const d = new THREE.Vector3(p3.x - p2.x, 0, p3.z - p2.z);
+  const signedW = d.dot(vDir);
+  const W = Math.max(0.005, Math.abs(signedW));
+  const wDir = vDir.clone().multiplyScalar(signedW >= 0 ? 1 : -1);
+
+  const center = new THREE.Vector3(p1.x, baseY, p1.z)
+    .addScaledVector(uDir, L / 2)
+    .addScaledVector(wDir, W / 2);
+  const rotY = Math.atan2(-uDir.z, uDir.x);
+
+  return { L, W, baseY, center, rotY };
+}
+
+// 3D drawing helpers
+function disposeObject(obj) {
+  scene.remove(obj);
+  obj.traverse((child) => {
+    if (child.geometry) child.geometry.dispose();
+  });
 }
 
 function createDot(pos) {
@@ -117,27 +158,52 @@ function createPolygonFill(pts) {
   placedObjects.push(mesh);
 }
 
-function clearPreview() {
-  if (previewLine) {
-    scene.remove(previewLine);
-    previewLine.geometry.dispose();
-    previewLine = null;
-  }
+function createBoxMesh(L, H, W, edgeColor = 0xffffff) {
+  const group = new THREE.Group();
+  const geo = new THREE.BoxGeometry(L, H, W);
+  const fill = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      color: 0x00ff88, transparent: true, opacity: 0.24, side: THREE.DoubleSide
+    })
+  );
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({ color: edgeColor })
+  );
+  group.add(fill, edges);
+  scene.add(group);
+  return group;
+}
+
+function clearPreviews() {
+  if (previewLine) { disposeObject(previewLine); previewLine = null; }
+  if (previewBox) { disposeObject(previewBox); previewBox = null; }
+}
+
+function modeHint() {
+  if (mode === 'line') return 'Line: tap start point';
+  if (mode === 'poly') return 'Polygon: tap 3+ corners';
+  return 'Box 1/4: tap first base corner';
 }
 
 function setMode(newMode) {
   mode = newMode;
   modeLineBtn.classList.toggle('active', mode === 'line');
   modePolyBtn.classList.toggle('active', mode === 'poly');
-  clearPreview();
+  modeBoxBtn.classList.toggle('active', mode === 'box');
+  clearPreviews();
   startPoint = null;
   polyPoints = [];
+  boxPoints = [];
+  boxBase = null;
   closeBtn.style.display = 'none';
-  readout.textContent = mode === 'line' ? 'Line: tap start point' : 'Polygon: tap 3+ corners';
+  readout.textContent = modeHint();
 }
 
 modeLineBtn.addEventListener('click', () => setMode('line'));
 modePolyBtn.addEventListener('click', () => setMode('poly'));
+modeBoxBtn.addEventListener('click', () => setMode('box'));
 
 closeBtn.addEventListener('click', () => {
   if (polyPoints.length < 3) return;
@@ -146,20 +212,22 @@ closeBtn.addEventListener('click', () => {
   readout.textContent =
     `Area: ${formatArea(calcPolygonArea(polyPoints))}\n` +
     `Perim: ${formatDistance(calcPolygonPerimeter(polyPoints))}`;
-  clearPreview();
+  clearPreviews();
   polyPoints = [];
   closeBtn.style.display = 'none';
 });
 
 clearBtn.addEventListener('click', () => {
-  placedObjects.forEach((o) => { scene.remove(o); o.geometry.dispose(); });
+  placedObjects.forEach(disposeObject);
   placedObjects.length = 0;
-  clearPreview();
+  clearPreviews();
   startPoint = null;
   polyPoints = [];
+  boxPoints = [];
+  boxBase = null;
   closeBtn.style.display = 'none';
   clearBtn.style.display = 'none';
-  readout.textContent = mode === 'line' ? 'Line: tap start point' : 'Polygon: tap 3+ corners';
+  readout.textContent = modeHint();
 });
 
 const controller = renderer.xr.getController(0);
@@ -178,16 +246,16 @@ controller.addEventListener('select', () => {
       createDot(tapPos);
       placedObjects.push(createLine(startPoint, tapPos, 0xffffff));
       readout.textContent = formatDistance(startPoint.distanceTo(tapPos));
-      clearPreview();
+      clearPreviews();
       startPoint = null;
     }
-  } else {
+  } else if (mode === 'poly') {
     createDot(tapPos);
     if (polyPoints.length > 0) {
       placedObjects.push(createLine(polyPoints[polyPoints.length - 1], tapPos, 0xffffff));
     }
     polyPoints.push(tapPos);
-    clearPreview();
+    clearPreviews();
     previewLine = createLine(tapPos, tapPos.clone(), 0xffff00);
 
     if (polyPoints.length >= 3) {
@@ -195,6 +263,51 @@ controller.addEventListener('select', () => {
       readout.textContent = `${polyPoints.length} corners — tap next or Close Shape`;
     } else {
       readout.textContent = `Corner ${polyPoints.length} set — tap next corner`;
+    }
+  } else {
+    // 3D Box mode (4 taps: L, W, then H on top surface)
+    if (boxPoints.length < 3) {
+      createDot(tapPos);
+      if (boxPoints.length > 0) {
+        placedObjects.push(createLine(boxPoints[boxPoints.length - 1], tapPos, 0xffffff));
+      }
+      boxPoints.push(tapPos);
+      clearPreviews();
+
+      if (boxPoints.length === 1) {
+        previewLine = createLine(tapPos, tapPos.clone(), 0xffff00);
+        readout.textContent = 'Box 2/4: tap length corner';
+      } else if (boxPoints.length === 2) {
+        previewLine = createLine(tapPos, tapPos.clone(), 0xffff00);
+        readout.textContent = 'Box 3/4: tap width corner';
+      } else {
+        boxBase = computeBoxBase(boxPoints[0], boxPoints[1], boxPoints[2]);
+        previewBox = createBoxMesh(boxBase.L, 1, boxBase.W, 0xffff00);
+        previewBox.position.copy(boxBase.center);
+        previewBox.rotation.y = boxBase.rotY;
+        previewBox.scale.y = 0.01;
+        readout.textContent = 'Box 4/4: aim at top & tap for height';
+      }
+    } else {
+      const H = Math.max(0.005, Math.abs(tapPos.y - boxBase.baseY));
+      const sign = tapPos.y >= boxBase.baseY ? 1 : -1;
+      const finalBox = createBoxMesh(boxBase.L, H, boxBase.W, 0xffffff);
+      finalBox.position.set(boxBase.center.x, boxBase.baseY + sign * (H / 2), boxBase.center.z);
+      finalBox.rotation.y = boxBase.rotY;
+      placedObjects.push(finalBox);
+
+      const { L, W } = boxBase;
+      const vol = L * W * H;
+      const sa = 2 * (L * W + L * H + W * H);
+      const dimsIn = `${(L * 39.3701).toFixed(1)} × ${(W * 39.3701).toFixed(1)} × ${(H * 39.3701).toFixed(1)} in`;
+      readout.textContent =
+        `Vol: ${formatVolume(vol)}\n` +
+        `Surf Area: ${formatArea(sa)}\n` +
+        `${dimsIn}`;
+
+      clearPreviews();
+      boxPoints = [];
+      boxBase = null;
     }
   }
 });
@@ -228,23 +341,32 @@ renderer.setAnimationLoop((timestamp, frame) => {
       if (hits.length > 0) {
         reticle.visible = true;
         reticle.matrix.fromArray(hits[0].getPose(referenceSpace).transform.matrix);
+        tempVec.setFromMatrixPosition(reticle.matrix);
 
-        const anchor = mode === 'line'
-          ? startPoint
-          : (polyPoints.length > 0 ? polyPoints[polyPoints.length - 1] : null);
+        const activeAnchor =
+          mode === 'line' ? startPoint :
+          mode === 'poly' ? (polyPoints.length > 0 ? polyPoints[polyPoints.length - 1] : null) :
+          (boxPoints.length > 0 && boxPoints.length < 3 ? boxPoints[boxPoints.length - 1] : null);
 
-        if (!anchor && placedObjects.length === 0) {
-          readout.textContent = mode === 'line' ? 'Line: tap start point' : 'Polygon: tap 3+ corners';
+        if (!activeAnchor && !previewBox && placedObjects.length === 0) {
+          readout.textContent = modeHint();
         }
 
-        if (anchor && previewLine) {
-          tempVec.setFromMatrixPosition(reticle.matrix);
+        if (activeAnchor && previewLine) {
           const pos = previewLine.geometry.attributes.position;
           pos.setXYZ(1, tempVec.x, tempVec.y, tempVec.z);
           pos.needsUpdate = true;
           if (mode === 'line') {
-            readout.textContent = formatDistance(anchor.distanceTo(tempVec));
+            readout.textContent = formatDistance(activeAnchor.distanceTo(tempVec));
           }
+        }
+
+        if (mode === 'box' && previewBox && boxBase) {
+          const h = Math.max(0.01, Math.abs(tempVec.y - boxBase.baseY));
+          const sign = tempVec.y >= boxBase.baseY ? 1 : -1;
+          previewBox.scale.y = h;
+          previewBox.position.y = boxBase.baseY + sign * (h / 2);
+          readout.textContent = `Height: ${formatDistance(h)} — tap to lock`;
         }
       } else {
         reticle.visible = false;
