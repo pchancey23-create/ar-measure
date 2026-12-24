@@ -5,7 +5,37 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AR Measure</title>
   <style>
-    body { margin: 0; overflow: hidden; background: #111; }
+    body { margin: 0; overflow: hidden; background: #111; font-family: system-ui, sans-serif; }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-top: 24px;
+      gap: 12px;
+    }
+    #readout {
+      background: rgba(0, 0, 0, 0.72);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+    #clear-btn {
+      pointer-events: auto;
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      padding: 8px 18px;
+      border-radius: 999px;
+      font-size: 15px;
+      backdrop-filter: blur(6px);
+      display: none;
+    }
   </style>
   <script type="importmap">
     {
@@ -17,11 +47,19 @@
   </script>
 </head>
 <body>
+  <div id="overlay">
+    <div id="readout">Tap START AR below</div>
+    <button id="clear-btn">Clear</button>
+  </div>
+
   <script type="module">
     import * as THREE from 'three';
     import { ARButton } from 'three/addons/webxr/ARButton.js';
 
-    // 1. Set up the 3D world
+    const readout = document.getElementById('readout');
+    const clearBtn = document.getElementById('clear-btn');
+
+    // 1. Scene, camera, renderer
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
 
@@ -31,12 +69,16 @@
     renderer.xr.enabled = true;
     document.body.appendChild(renderer.domElement);
 
-    // 2. Add the "START AR" button and request surface hit-testing
+    // 2. Enable hit-test AND dom-overlay so our HUD floats over the camera
     document.body.appendChild(
-      ARButton.createButton(renderer, { requiredFeatures: ['hit-test'] })
+      ARButton.createButton(renderer, {
+        requiredFeatures: ['hit-test'],
+        optionalFeatures: ['dom-overlay'],
+        domOverlay: { root: document.getElementById('overlay') }
+      })
     );
 
-    // 3. Create the targeting ring (4cm–5.5cm wide, laid flat)
+    // 3. Targeting reticle
     const reticle = new THREE.Mesh(
       new THREE.RingGeometry(0.04, 0.055, 32).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0x00ff88 })
@@ -45,7 +87,86 @@
     reticle.visible = false;
     scene.add(reticle);
 
-    // 4. Ask ARCore where the center of the screen hits a real surface each frame
+    // 4. Measurement state
+    const placedObjects = [];
+    let startPoint = null;
+    let previewLine = null;
+    const tempVec = new THREE.Vector3();
+
+    function formatDistance(meters) {
+      const inches = (meters * 39.3701).toFixed(1);
+      const cm = (meters * 100).toFixed(1);
+      return `${inches} in (${cm} cm)`;
+    }
+
+    function createDot(position) {
+      const dot = new THREE.Mesh(
+        new THREE.SphereGeometry(0.008, 16, 16),
+        new THREE.MeshBasicMaterial({ color: 0x00ff88 })
+      );
+      dot.position.copy(position);
+      scene.add(dot);
+      placedObjects.push(dot);
+    }
+
+    function createLine(p1, p2, color) {
+      const geo = new THREE.BufferGeometry().setFromPoints([p1, p2]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color }));
+      line.frustumCulled = false;
+      scene.add(line);
+      return line;
+    }
+
+    // 5. Handle screen taps in AR
+    const controller = renderer.xr.getController(0);
+    controller.addEventListener('select', () => {
+      if (!reticle.visible) return;
+
+      const tapPos = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+
+      if (!startPoint) {
+        // First tap: set Point A and start the live preview line
+        startPoint = tapPos;
+        createDot(startPoint);
+        previewLine = createLine(startPoint, startPoint.clone(), 0xffff00);
+        clearBtn.style.display = 'block';
+        readout.textContent = 'Aim at end point & tap';
+      } else {
+        // Second tap: lock Point B and freeze the final line
+        createDot(tapPos);
+        const finalLine = createLine(startPoint, tapPos, 0xffffff);
+        placedObjects.push(finalLine);
+
+        readout.textContent = formatDistance(startPoint.distanceTo(tapPos));
+
+        scene.remove(previewLine);
+        previewLine.geometry.dispose();
+        previewLine = null;
+        startPoint = null;
+      }
+    });
+    scene.add(controller);
+
+    // Prevent tapping "Clear" from also placing a 3D dot
+    clearBtn.addEventListener('beforexrselect', (e) => e.preventDefault());
+    clearBtn.addEventListener('click', () => {
+      placedObjects.forEach((obj) => {
+        scene.remove(obj);
+        obj.geometry.dispose();
+      });
+      placedObjects.length = 0;
+
+      if (previewLine) {
+        scene.remove(previewLine);
+        previewLine.geometry.dispose();
+        previewLine = null;
+      }
+      startPoint = null;
+      clearBtn.style.display = 'none';
+      readout.textContent = 'Tap to set start point';
+    });
+
+    // 6. Hit-test loop + live distance update
     let hitTestSource = null;
     let hitTestSourceRequested = false;
 
@@ -55,6 +176,7 @@
         const session = renderer.xr.getSession();
 
         if (!hitTestSourceRequested) {
+          readout.textContent = 'Move phone to scan surface';
           session.requestReferenceSpace('viewer').then((viewerSpace) => {
             session.requestHitTestSource({ space: viewerSpace }).then((source) => {
               hitTestSource = source;
@@ -63,6 +185,7 @@
           session.addEventListener('end', () => {
             hitTestSourceRequested = false;
             hitTestSource = null;
+            readout.textContent = 'Tap START AR below';
           });
           hitTestSourceRequested = true;
         }
@@ -72,6 +195,19 @@
           if (hits.length > 0) {
             reticle.visible = true;
             reticle.matrix.fromArray(hits[0].getPose(referenceSpace).transform.matrix);
+
+            if (!startPoint && placedObjects.length === 0) {
+              readout.textContent = 'Tap to set start point';
+            }
+
+            // Stretch preview line and update live readout while aiming
+            if (startPoint && previewLine) {
+              tempVec.setFromMatrixPosition(reticle.matrix);
+              const pos = previewLine.geometry.attributes.position;
+              pos.setXYZ(1, tempVec.x, tempVec.y, tempVec.z);
+              pos.needsUpdate = true;
+              readout.textContent = formatDistance(startPoint.distanceTo(tempVec));
+            }
           } else {
             reticle.visible = false;
           }
