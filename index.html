@@ -83,6 +83,8 @@
       <button id="mode-circle" class="pill-btn">Circle</button>
       <button id="mode-poly" class="pill-btn">Polygon</button>
       <button id="mode-box" class="pill-btn">3D Box</button>
+      <button id="mode-cyl" class="pill-btn">3D Cyl</button>
+      <button id="mode-sphere" class="pill-btn">3D Sphere</button>
       <button id="mode-history" class="pill-btn">History</button>
     </div>
     <div id="readout">Loading app...</div>
@@ -99,7 +101,7 @@
     </div>
   </div>
   <script type="module">
-    import('./app.js?v=8').catch((err) => {
+    import('./app.js?v=10').catch((err) => {
       document.getElementById('readout').textContent = 'Load error: ' + err.message;
     });
   </script>
