@@ -3,6 +3,7 @@ import { ARButton } from 'three/addons/webxr/ARButton.js';
 
 const readout = document.getElementById('readout');
 const modeLineBtn = document.getElementById('mode-line');
+const modeCircleBtn = document.getElementById('mode-circle');
 const modePolyBtn = document.getElementById('mode-poly');
 const modeBoxBtn = document.getElementById('mode-box');
 const modeHistBtn = document.getElementById('mode-history');
@@ -12,9 +13,8 @@ const historyPanel = document.getElementById('history-panel');
 const historyList = document.getElementById('history-list');
 const clearHistBtn = document.getElementById('clear-hist-btn');
 
-[modeLineBtn, modePolyBtn, modeBoxBtn, modeHistBtn, closeBtn, clearBtn, historyPanel].forEach((el) => {
-  el.addEventListener('beforexrselect', (e) => e.preventDefault());
-});
+[modeLineBtn, modeCircleBtn, modePolyBtn, modeBoxBtn, modeHistBtn, closeBtn, clearBtn, historyPanel]
+  .forEach((el) => el.addEventListener('beforexrselect', (e) => e.preventDefault()));
 
 // Persistent History (localStorage)
 const STORAGE_KEY = 'ar_measure_history';
@@ -36,8 +36,7 @@ function saveMeasurement(type, summary) {
 }
 
 function deleteHistoryItem(id) {
-  const updated = loadHistory().filter((item) => item.id !== id);
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(loadHistory().filter((i) => i.id !== id)));
   renderHistory();
 }
 
@@ -56,27 +55,21 @@ function renderHistory() {
   list.forEach((item) => {
     const card = document.createElement('div');
     card.className = 'hist-card';
-
     const top = document.createElement('div');
     top.className = 'hist-top';
-
     const left = document.createElement('span');
     const badge = document.createElement('span');
     badge.className = 'hist-badge';
     badge.textContent = item.type;
     left.append(badge, document.createTextNode(` · ${item.when}`));
-
     const del = document.createElement('button');
     del.className = 'hist-del';
     del.textContent = '×';
     del.addEventListener('click', () => deleteHistoryItem(item.id));
-
     top.append(left, del);
-
     const val = document.createElement('div');
     val.className = 'hist-val';
     val.textContent = item.summary;
-
     card.append(top, val);
     historyList.appendChild(card);
   });
@@ -116,13 +109,16 @@ reticle.visible = false;
 scene.add(reticle);
 
 // App state
-let mode = 'line'; // 'line' | 'poly' | 'box' | 'history'
+let mode = 'line'; // 'line' | 'circle' | 'poly' | 'box' | 'history'
 const placedObjects = [];
 let startPoint = null;
+let circleStart = null;
+const circleQuat = new THREE.Quaternion();
 let polyPoints = [];
 let boxPoints = [];
 let boxBase = null;
 let previewLine = null;
+let previewCircle = null;
 let previewBox = null;
 const tempVec = new THREE.Vector3();
 
@@ -148,17 +144,12 @@ function formatVolume(cuM) {
 
 function calcPolygonPerimeter(pts) {
   let total = 0;
-  for (let i = 0; i < pts.length; i++) {
-    total += pts[i].distanceTo(pts[(i + 1) % pts.length]);
-  }
+  for (let i = 0; i < pts.length; i++) total += pts[i].distanceTo(pts[(i + 1) % pts.length]);
   return total;
 }
 
 function calcPolygonArea(pts) {
-  const sum = new THREE.Vector3();
-  const ab = new THREE.Vector3();
-  const ac = new THREE.Vector3();
-  const cross = new THREE.Vector3();
+  const sum = new THREE.Vector3(), ab = new THREE.Vector3(), ac = new THREE.Vector3(), cross = new THREE.Vector3();
   for (let i = 1; i < pts.length - 1; i++) {
     ab.subVectors(pts[i], pts[0]);
     ac.subVectors(pts[i + 1], pts[0]);
@@ -178,21 +169,16 @@ function computeBoxBase(p1, p2, p3) {
   const signedW = d.dot(vDir);
   const W = Math.max(0.005, Math.abs(signedW));
   const wDir = vDir.clone().multiplyScalar(signedW >= 0 ? 1 : -1);
-
   const center = new THREE.Vector3(p1.x, baseY, p1.z)
     .addScaledVector(uDir, L / 2)
     .addScaledVector(wDir, W / 2);
-  const rotY = Math.atan2(-uDir.z, uDir.x);
-
-  return { L, W, baseY, center, rotY };
+  return { L, W, baseY, center, rotY: Math.atan2(-uDir.z, uDir.x) };
 }
 
 // 3D drawing helpers
 function disposeObject(obj) {
   scene.remove(obj);
-  obj.traverse((child) => {
-    if (child.geometry) child.geometry.dispose();
-  });
+  obj.traverse((child) => { if (child.geometry) child.geometry.dispose(); });
 }
 
 function createDot(pos) {
@@ -206,11 +192,33 @@ function createDot(pos) {
 }
 
 function createLine(p1, p2, color) {
-  const geo = new THREE.BufferGeometry().setFromPoints([p1, p2]);
-  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color }));
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([p1, p2]),
+    new THREE.LineBasicMaterial({ color })
+  );
   line.frustumCulled = false;
   scene.add(line);
   return line;
+}
+
+function createCircleMesh(edgeColor = 0xffffff) {
+  const group = new THREE.Group();
+  const fill = new THREE.Mesh(
+    new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.25, side: THREE.DoubleSide })
+  );
+  const ringPts = [];
+  for (let i = 0; i < 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    ringPts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+  }
+  const outline = new THREE.LineLoop(
+    new THREE.BufferGeometry().setFromPoints(ringPts),
+    new THREE.LineBasicMaterial({ color: edgeColor })
+  );
+  group.add(fill, outline);
+  scene.add(group);
+  return group;
 }
 
 function createPolygonFill(pts) {
@@ -226,9 +234,7 @@ function createPolygonFill(pts) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
   const mesh = new THREE.Mesh(
     geo,
-    new THREE.MeshBasicMaterial({
-      color: 0x00ff88, transparent: true, opacity: 0.28, side: THREE.DoubleSide
-    })
+    new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.28, side: THREE.DoubleSide })
   );
   mesh.frustumCulled = false;
   scene.add(mesh);
@@ -240,9 +246,7 @@ function createBoxMesh(L, H, W, edgeColor = 0xffffff) {
   const geo = new THREE.BoxGeometry(L, H, W);
   const fill = new THREE.Mesh(
     geo,
-    new THREE.MeshBasicMaterial({
-      color: 0x00ff88, transparent: true, opacity: 0.24, side: THREE.DoubleSide
-    })
+    new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.24, side: THREE.DoubleSide })
   );
   const edges = new THREE.LineSegments(
     new THREE.EdgesGeometry(geo),
@@ -255,11 +259,13 @@ function createBoxMesh(L, H, W, edgeColor = 0xffffff) {
 
 function clearPreviews() {
   if (previewLine) { disposeObject(previewLine); previewLine = null; }
+  if (previewCircle) { disposeObject(previewCircle); previewCircle = null; }
   if (previewBox) { disposeObject(previewBox); previewBox = null; }
 }
 
 function modeHint() {
   if (mode === 'line') return 'Line: tap start point';
+  if (mode === 'circle') return 'Circle: tap first edge point';
   if (mode === 'poly') return 'Polygon: tap 3+ corners';
   return 'Box 1/4: tap first base corner';
 }
@@ -267,11 +273,13 @@ function modeHint() {
 function setMode(newMode) {
   mode = newMode;
   modeLineBtn.classList.toggle('active', mode === 'line');
+  modeCircleBtn.classList.toggle('active', mode === 'circle');
   modePolyBtn.classList.toggle('active', mode === 'poly');
   modeBoxBtn.classList.toggle('active', mode === 'box');
   modeHistBtn.classList.toggle('active', mode === 'history');
   clearPreviews();
   startPoint = null;
+  circleStart = null;
   polyPoints = [];
   boxPoints = [];
   boxBase = null;
@@ -291,6 +299,7 @@ function setMode(newMode) {
 }
 
 modeLineBtn.addEventListener('click', () => setMode('line'));
+modeCircleBtn.addEventListener('click', () => setMode('circle'));
 modePolyBtn.addEventListener('click', () => setMode('poly'));
 modeBoxBtn.addEventListener('click', () => setMode('box'));
 modeHistBtn.addEventListener('click', () => setMode('history'));
@@ -314,6 +323,7 @@ clearBtn.addEventListener('click', () => {
   placedObjects.length = 0;
   clearPreviews();
   startPoint = null;
+  circleStart = null;
   polyPoints = [];
   boxPoints = [];
   boxBase = null;
@@ -343,6 +353,35 @@ controller.addEventListener('select', () => {
       clearPreviews();
       startPoint = null;
     }
+  } else if (mode === 'circle') {
+    if (!circleStart) {
+      circleStart = tapPos;
+      circleQuat.setFromRotationMatrix(reticle.matrix);
+      createDot(circleStart);
+      previewCircle = createCircleMesh(0xffff00);
+      previewCircle.position.copy(circleStart);
+      previewCircle.quaternion.copy(circleQuat);
+      previewCircle.scale.set(0.005, 1, 0.005);
+      readout.textContent = 'Tap opposite edge of circle';
+    } else {
+      createDot(tapPos);
+      const d = circleStart.distanceTo(tapPos);
+      const r = Math.max(0.005, d / 2);
+      const finalCircle = createCircleMesh(0xffffff);
+      finalCircle.position.addVectors(circleStart, tapPos).multiplyScalar(0.5);
+      finalCircle.quaternion.copy(circleQuat);
+      finalCircle.scale.set(r, 1, r);
+      placedObjects.push(finalCircle);
+
+      const summary =
+        `Area: ${formatArea(Math.PI * r * r)}\n` +
+        `Circ: ${formatDistance(Math.PI * d)}\n` +
+        `Diam: ${formatDistance(d)}`;
+      readout.textContent = summary;
+      saveMeasurement('Circle', summary);
+      clearPreviews();
+      circleStart = null;
+    }
   } else if (mode === 'poly') {
     createDot(tapPos);
     if (polyPoints.length > 0) {
@@ -351,7 +390,6 @@ controller.addEventListener('select', () => {
     polyPoints.push(tapPos);
     clearPreviews();
     previewLine = createLine(tapPos, tapPos.clone(), 0xffff00);
-
     if (polyPoints.length >= 3) {
       closeBtn.style.display = 'block';
       readout.textContent = `${polyPoints.length} corners — tap next or Close Shape`;
@@ -366,7 +404,6 @@ controller.addEventListener('select', () => {
       }
       boxPoints.push(tapPos);
       clearPreviews();
-
       if (boxPoints.length === 1) {
         previewLine = createLine(tapPos, tapPos.clone(), 0xffff00);
         readout.textContent = 'Box 2/4: tap length corner';
@@ -399,7 +436,6 @@ controller.addEventListener('select', () => {
         `${dimsIn}`;
       readout.textContent = summary;
       saveMeasurement('3D Box', summary);
-
       clearPreviews();
       boxPoints = [];
       boxBase = null;
@@ -443,7 +479,7 @@ renderer.setAnimationLoop((timestamp, frame) => {
           mode === 'poly' ? (polyPoints.length > 0 ? polyPoints[polyPoints.length - 1] : null) :
           (boxPoints.length > 0 && boxPoints.length < 3 ? boxPoints[boxPoints.length - 1] : null);
 
-        if (!activeAnchor && !previewBox && placedObjects.length === 0) {
+        if (!activeAnchor && !circleStart && !previewBox && placedObjects.length === 0) {
           readout.textContent = modeHint();
         }
 
@@ -451,9 +487,15 @@ renderer.setAnimationLoop((timestamp, frame) => {
           const pos = previewLine.geometry.attributes.position;
           pos.setXYZ(1, tempVec.x, tempVec.y, tempVec.z);
           pos.needsUpdate = true;
-          if (mode === 'line') {
-            readout.textContent = formatDistance(activeAnchor.distanceTo(tempVec));
-          }
+          if (mode === 'line') readout.textContent = formatDistance(activeAnchor.distanceTo(tempVec));
+        }
+
+        if (mode === 'circle' && circleStart && previewCircle) {
+          const d = circleStart.distanceTo(tempVec);
+          const r = Math.max(0.005, d / 2);
+          previewCircle.position.addVectors(circleStart, tempVec).multiplyScalar(0.5);
+          previewCircle.scale.set(r, 1, r);
+          readout.textContent = `Diam: ${formatDistance(d)} — tap opposite edge`;
         }
 
         if (mode === 'box' && previewBox && boxBase) {
