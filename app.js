@@ -6,6 +6,8 @@ const modeLineBtn = document.getElementById('mode-line');
 const modeCircleBtn = document.getElementById('mode-circle');
 const modePolyBtn = document.getElementById('mode-poly');
 const modeBoxBtn = document.getElementById('mode-box');
+const modeCylBtn = document.getElementById('mode-cyl');
+const modeSphereBtn = document.getElementById('mode-sphere');
 const modeHistBtn = document.getElementById('mode-history');
 const closeBtn = document.getElementById('close-btn');
 const clearBtn = document.getElementById('clear-btn');
@@ -13,10 +15,10 @@ const historyPanel = document.getElementById('history-panel');
 const historyList = document.getElementById('history-list');
 const clearHistBtn = document.getElementById('clear-hist-btn');
 
-[modeLineBtn, modeCircleBtn, modePolyBtn, modeBoxBtn, modeHistBtn, closeBtn, clearBtn, historyPanel]
+[modeLineBtn, modeCircleBtn, modePolyBtn, modeBoxBtn, modeCylBtn, modeSphereBtn, modeHistBtn, closeBtn, clearBtn, historyPanel]
   .forEach((el) => el.addEventListener('beforexrselect', (e) => e.preventDefault()));
 
-// Persistent History (localStorage)
+// Persistent History
 const STORAGE_KEY = 'ar_measure_history';
 
 function loadHistory() {
@@ -27,8 +29,7 @@ function loadHistory() {
 function saveMeasurement(type, summary) {
   const list = loadHistory();
   const when = new Date().toLocaleString([], {
-    month: 'short', day: 'numeric', year: 'numeric',
-    hour: 'numeric', minute: '2-digit'
+    month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit'
   });
   list.unshift({ id: Date.now(), type, summary, when });
   localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
@@ -84,7 +85,6 @@ renderHistory();
 // Scene, camera, renderer
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
-
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -109,7 +109,7 @@ reticle.visible = false;
 scene.add(reticle);
 
 // App state
-let mode = 'line'; // 'line' | 'circle' | 'poly' | 'box' | 'history'
+let mode = 'line';
 const placedObjects = [];
 let startPoint = null;
 let circleStart = null;
@@ -117,9 +117,14 @@ const circleQuat = new THREE.Quaternion();
 let polyPoints = [];
 let boxPoints = [];
 let boxBase = null;
+let cylPoints = [];
+let cylBase = null;
+let sphereStart = null;
 let previewLine = null;
 let previewCircle = null;
 let previewBox = null;
+let previewCyl = null;
+let previewSphere = null;
 const tempVec = new THREE.Vector3();
 
 // Formatting & math helpers
@@ -170,8 +175,7 @@ function computeBoxBase(p1, p2, p3) {
   const W = Math.max(0.005, Math.abs(signedW));
   const wDir = vDir.clone().multiplyScalar(signedW >= 0 ? 1 : -1);
   const center = new THREE.Vector3(p1.x, baseY, p1.z)
-    .addScaledVector(uDir, L / 2)
-    .addScaledVector(wDir, W / 2);
+    .addScaledVector(uDir, L / 2).addScaledVector(wDir, W / 2);
   return { L, W, baseY, center, rotY: Math.atan2(-uDir.z, uDir.x) };
 }
 
@@ -257,17 +261,66 @@ function createBoxMesh(L, H, W, edgeColor = 0xffffff) {
   return group;
 }
 
+function createCylinderMesh(r, h, edgeColor = 0xffffff) {
+  const group = new THREE.Group();
+  const geo = new THREE.CylinderGeometry(r, r, h, 36);
+  const fill = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.24, side: THREE.DoubleSide })
+  );
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(geo),
+    new THREE.LineBasicMaterial({ color: edgeColor })
+  );
+  group.add(fill, edges);
+  scene.add(group);
+  return group;
+}
+
+function createSphereMesh(edgeColor = 0xffffff) {
+  const group = new THREE.Group();
+  const geo = new THREE.SphereGeometry(1, 24, 16);
+  const fill = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({ color: 0x00ff88, transparent: true, opacity: 0.24, side: THREE.DoubleSide })
+  );
+  const wire = new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({ color: edgeColor, wireframe: true, transparent: true, opacity: 0.35 })
+  );
+  group.add(fill, wire);
+  scene.add(group);
+  return group;
+}
+
 function clearPreviews() {
   if (previewLine) { disposeObject(previewLine); previewLine = null; }
   if (previewCircle) { disposeObject(previewCircle); previewCircle = null; }
   if (previewBox) { disposeObject(previewBox); previewBox = null; }
+  if (previewCyl) { disposeObject(previewCyl); previewCyl = null; }
+  if (previewSphere) { disposeObject(previewSphere); previewSphere = null; }
 }
 
 function modeHint() {
   if (mode === 'line') return 'Line: tap start point';
   if (mode === 'circle') return 'Circle: tap first edge point';
   if (mode === 'poly') return 'Polygon: tap 3+ corners';
-  return 'Box 1/4: tap first base corner';
+  if (mode === 'box') return 'Box 1/4: tap first base corner';
+  if (mode === 'cyl') return 'Cylinder 1/3: tap base edge';
+  return 'Sphere 1/2: tap one side';
+}
+
+function resetInProgress() {
+  clearPreviews();
+  startPoint = null;
+  circleStart = null;
+  polyPoints = [];
+  boxPoints = [];
+  boxBase = null;
+  cylPoints = [];
+  cylBase = null;
+  sphereStart = null;
+  closeBtn.style.display = 'none';
 }
 
 function setMode(newMode) {
@@ -276,14 +329,10 @@ function setMode(newMode) {
   modeCircleBtn.classList.toggle('active', mode === 'circle');
   modePolyBtn.classList.toggle('active', mode === 'poly');
   modeBoxBtn.classList.toggle('active', mode === 'box');
+  modeCylBtn.classList.toggle('active', mode === 'cyl');
+  modeSphereBtn.classList.toggle('active', mode === 'sphere');
   modeHistBtn.classList.toggle('active', mode === 'history');
-  clearPreviews();
-  startPoint = null;
-  circleStart = null;
-  polyPoints = [];
-  boxPoints = [];
-  boxBase = null;
-  closeBtn.style.display = 'none';
+  resetInProgress();
 
   if (mode === 'history') {
     historyPanel.style.display = 'flex';
@@ -302,6 +351,8 @@ modeLineBtn.addEventListener('click', () => setMode('line'));
 modeCircleBtn.addEventListener('click', () => setMode('circle'));
 modePolyBtn.addEventListener('click', () => setMode('poly'));
 modeBoxBtn.addEventListener('click', () => setMode('box'));
+modeCylBtn.addEventListener('click', () => setMode('cyl'));
+modeSphereBtn.addEventListener('click', () => setMode('sphere'));
 modeHistBtn.addEventListener('click', () => setMode('history'));
 
 closeBtn.addEventListener('click', () => {
@@ -313,21 +364,13 @@ closeBtn.addEventListener('click', () => {
     `Perim: ${formatDistance(calcPolygonPerimeter(polyPoints))}`;
   readout.textContent = summary;
   saveMeasurement('Polygon', summary);
-  clearPreviews();
-  polyPoints = [];
-  closeBtn.style.display = 'none';
+  resetInProgress();
 });
 
 clearBtn.addEventListener('click', () => {
   placedObjects.forEach(disposeObject);
   placedObjects.length = 0;
-  clearPreviews();
-  startPoint = null;
-  circleStart = null;
-  polyPoints = [];
-  boxPoints = [];
-  boxBase = null;
-  closeBtn.style.display = 'none';
+  resetInProgress();
   clearBtn.style.display = 'none';
   readout.textContent = modeHint();
 });
@@ -350,8 +393,7 @@ controller.addEventListener('select', () => {
       const summary = formatDistance(startPoint.distanceTo(tapPos));
       readout.textContent = summary;
       saveMeasurement('Line', summary);
-      clearPreviews();
-      startPoint = null;
+      resetInProgress();
     }
   } else if (mode === 'circle') {
     if (!circleStart) {
@@ -372,15 +414,13 @@ controller.addEventListener('select', () => {
       finalCircle.quaternion.copy(circleQuat);
       finalCircle.scale.set(r, 1, r);
       placedObjects.push(finalCircle);
-
       const summary =
         `Area: ${formatArea(Math.PI * r * r)}\n` +
         `Circ: ${formatDistance(Math.PI * d)}\n` +
         `Diam: ${formatDistance(d)}`;
       readout.textContent = summary;
       saveMeasurement('Circle', summary);
-      clearPreviews();
-      circleStart = null;
+      resetInProgress();
     }
   } else if (mode === 'poly') {
     createDot(tapPos);
@@ -425,20 +465,75 @@ controller.addEventListener('select', () => {
       finalBox.position.set(boxBase.center.x, boxBase.baseY + sign * (H / 2), boxBase.center.z);
       finalBox.rotation.y = boxBase.rotY;
       placedObjects.push(finalBox);
-
       const { L, W } = boxBase;
-      const vol = L * W * H;
-      const sa = 2 * (L * W + L * H + W * H);
-      const dimsIn = `${(L * 39.3701).toFixed(1)} × ${(W * 39.3701).toFixed(1)} × ${(H * 39.3701).toFixed(1)} in`;
       const summary =
-        `Vol: ${formatVolume(vol)}\n` +
-        `Surf Area: ${formatArea(sa)}\n` +
-        `${dimsIn}`;
+        `Vol: ${formatVolume(L * W * H)}\n` +
+        `Surf Area: ${formatArea(2 * (L * W + L * H + W * H))}\n` +
+        `${(L * 39.3701).toFixed(1)} × ${(W * 39.3701).toFixed(1)} × ${(H * 39.3701).toFixed(1)} in`;
       readout.textContent = summary;
       saveMeasurement('3D Box', summary);
+      resetInProgress();
+    }
+  } else if (mode === 'cyl') {
+    if (cylPoints.length === 0) {
+      createDot(tapPos);
+      cylPoints.push(tapPos);
+      previewCircle = createCircleMesh(0xffff00);
+      previewCircle.position.copy(tapPos);
+      previewCircle.scale.set(0.005, 1, 0.005);
+      readout.textContent = 'Cylinder 2/3: tap opposite base edge';
+    } else if (cylPoints.length === 1) {
+      createDot(tapPos);
+      cylPoints.push(tapPos);
+      const p1 = cylPoints[0];
+      const baseY = (p1.y + tapPos.y) / 2;
+      const d = Math.hypot(tapPos.x - p1.x, tapPos.z - p1.z);
+      const r = Math.max(0.005, d / 2);
+      const cx = (p1.x + tapPos.x) / 2, cz = (p1.z + tapPos.z) / 2;
+      cylBase = { r, d, baseY, cx, cz };
       clearPreviews();
-      boxPoints = [];
-      boxBase = null;
+      previewCyl = createCylinderMesh(r, 1, 0xffff00);
+      previewCyl.position.set(cx, baseY, cz);
+      previewCyl.scale.y = 0.01;
+      readout.textContent = 'Cylinder 3/3: aim at top & tap for height';
+    } else {
+      const H = Math.max(0.005, Math.abs(tapPos.y - cylBase.baseY));
+      const sign = tapPos.y >= cylBase.baseY ? 1 : -1;
+      const finalCyl = createCylinderMesh(cylBase.r, H, 0xffffff);
+      finalCyl.position.set(cylBase.cx, cylBase.baseY + sign * (H / 2), cylBase.cz);
+      placedObjects.push(finalCyl);
+      const { r, d } = cylBase;
+      const summary =
+        `Vol: ${formatVolume(Math.PI * r * r * H)}\n` +
+        `Surf Area: ${formatArea(2 * Math.PI * r * (r + H))}\n` +
+        `D: ${(d * 39.3701).toFixed(1)} in × H: ${(H * 39.3701).toFixed(1)} in`;
+      readout.textContent = summary;
+      saveMeasurement('3D Cylinder', summary);
+      resetInProgress();
+    }
+  } else if (mode === 'sphere') {
+    if (!sphereStart) {
+      sphereStart = tapPos;
+      createDot(sphereStart);
+      previewSphere = createSphereMesh(0xffff00);
+      previewSphere.position.copy(sphereStart);
+      previewSphere.scale.set(0.005, 0.005, 0.005);
+      readout.textContent = 'Sphere 2/2: tap opposite side';
+    } else {
+      createDot(tapPos);
+      const d = sphereStart.distanceTo(tapPos);
+      const r = Math.max(0.005, d / 2);
+      const finalSphere = createSphereMesh(0xffffff);
+      finalSphere.position.addVectors(sphereStart, tapPos).multiplyScalar(0.5);
+      finalSphere.scale.set(r, r, r);
+      placedObjects.push(finalSphere);
+      const summary =
+        `Vol: ${formatVolume((4 / 3) * Math.PI * r * r * r)}\n` +
+        `Surf Area: ${formatArea(4 * Math.PI * r * r)}\n` +
+        `Diam: ${formatDistance(d)}`;
+      readout.textContent = summary;
+      saveMeasurement('3D Sphere', summary);
+      resetInProgress();
     }
   }
 });
@@ -477,9 +572,9 @@ renderer.setAnimationLoop((timestamp, frame) => {
         const activeAnchor =
           mode === 'line' ? startPoint :
           mode === 'poly' ? (polyPoints.length > 0 ? polyPoints[polyPoints.length - 1] : null) :
-          (boxPoints.length > 0 && boxPoints.length < 3 ? boxPoints[boxPoints.length - 1] : null);
+          (mode === 'box' && boxPoints.length > 0 && boxPoints.length < 3 ? boxPoints[boxPoints.length - 1] : null);
 
-        if (!activeAnchor && !circleStart && !previewBox && placedObjects.length === 0) {
+        if (!activeAnchor && !circleStart && !sphereStart && cylPoints.length === 0 && !previewBox && placedObjects.length === 0) {
           readout.textContent = modeHint();
         }
 
@@ -498,12 +593,37 @@ renderer.setAnimationLoop((timestamp, frame) => {
           readout.textContent = `Diam: ${formatDistance(d)} — tap opposite edge`;
         }
 
+        if (mode === 'cyl' && cylPoints.length === 1 && previewCircle) {
+          const p1 = cylPoints[0];
+          const d = Math.hypot(tempVec.x - p1.x, tempVec.z - p1.z);
+          const r = Math.max(0.005, d / 2);
+          previewCircle.position.set((p1.x + tempVec.x) / 2, (p1.y + tempVec.y) / 2, (p1.z + tempVec.z) / 2);
+          previewCircle.scale.set(r, 1, r);
+          readout.textContent = `Diam: ${formatDistance(d)} — tap opposite edge`;
+        }
+
+        if (mode === 'cyl' && previewCyl && cylBase) {
+          const h = Math.max(0.01, Math.abs(tempVec.y - cylBase.baseY));
+          const sign = tempVec.y >= cylBase.baseY ? 1 : -1;
+          previewCyl.scale.y = h;
+          previewCyl.position.y = cylBase.baseY + sign * (h / 2);
+          readout.textContent = `Height: ${formatDistance(h)} — tap to lock`;
+        }
+
         if (mode === 'box' && previewBox && boxBase) {
           const h = Math.max(0.01, Math.abs(tempVec.y - boxBase.baseY));
           const sign = tempVec.y >= boxBase.baseY ? 1 : -1;
           previewBox.scale.y = h;
           previewBox.position.y = boxBase.baseY + sign * (h / 2);
           readout.textContent = `Height: ${formatDistance(h)} — tap to lock`;
+        }
+
+        if (mode === 'sphere' && sphereStart && previewSphere) {
+          const d = sphereStart.distanceTo(tempVec);
+          const r = Math.max(0.005, d / 2);
+          previewSphere.position.addVectors(sphereStart, tempVec).multiplyScalar(0.5);
+          previewSphere.scale.set(r, r, r);
+          readout.textContent = `Diam: ${formatDistance(d)} — tap opposite side`;
         }
       } else {
         reticle.visible = false;
