@@ -80,6 +80,7 @@
   <div id="overlay">
     <div class="row">
       <button id="mode-line" class="pill-btn active">Line</button>
+      <button id="mode-circle" class="pill-btn">Circle</button>
       <button id="mode-poly" class="pill-btn">Polygon</button>
       <button id="mode-box" class="pill-btn">3D Box</button>
       <button id="mode-history" class="pill-btn">History</button>
@@ -98,7 +99,7 @@
     </div>
   </div>
   <script type="module">
-    import('./app.js?v=7').catch((err) => {
+    import('./app.js?v=8').catch((err) => {
       document.getElementById('readout').textContent = 'Load error: ' + err.message;
     });
   </script>
