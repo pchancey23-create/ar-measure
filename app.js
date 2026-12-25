@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ARButton } from 'three/addons/webxr/ARButton.js';
+import { isPro, openPaywall, initPaywall } from './paywall.js?v=11';
 
 const readout = document.getElementById('readout');
 const modeLineBtn = document.getElementById('mode-line');
@@ -309,7 +310,6 @@ function modeHint() {
   if (mode === 'cyl') return 'Cylinder 1/3: tap base edge';
   return 'Sphere 1/2: tap one side';
 }
-
 function resetInProgress() {
   clearPreviews();
   startPoint = null;
@@ -322,8 +322,23 @@ function resetInProgress() {
   sphereStart = null;
   closeBtn.style.display = 'none';
 }
+function updateLocks() {
+  const locked = !isPro();
+  modeCircleBtn.textContent = locked ? '🔒 Circle' : 'Circle';
+  modePolyBtn.textContent = locked ? '🔒 Polygon' : 'Polygon';
+  modeBoxBtn.textContent = locked ? '🔒 3D Box' : '3D Box';
+  modeCylBtn.textContent = locked ? '🔒 3D Cyl' : '3D Cyl';
+  modeSphereBtn.textContent = locked ? '🔒 3D Sphere' : '3D Sphere';
+  modeHistBtn.textContent = locked ? '🔒 History' : 'History';
+}
+initPaywall(updateLocks);
+updateLocks();
 
 function setMode(newMode) {
+    if (newMode !== 'line' && !isPro()) {
+    openPaywall();
+    return;
+  }
   mode = newMode;
   modeLineBtn.classList.toggle('active', mode === 'line');
   modeCircleBtn.classList.toggle('active', mode === 'circle');
